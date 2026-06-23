@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from stages.common import frame_signature, transcript_signature
+from stages.concurrency import gather
 from stages.stage_a_ingest import (
     align_subtitles,
     extract_frames,
@@ -20,19 +21,14 @@ from stages.stage_b_foundational import (
     detect_explicit_content,
     detect_face_tracks,
     detect_logos,
-    detect_shot_changes,
     detect_text_on_screen,
-    export_shots,
     extract_runtime,
     summarise_episode,
 )
 from stages.stage_c_scene import (
-    assemble_scene_previews,
     attach_scene_transcripts,
-    cluster_shots_moving_window,
     cluster_shots_to_scenes,
     dedupe_scenes,
-    score_scene_pacing,
 )
 from stages.stage_d_thinking import (
     extract_dialogue_repetition,
@@ -73,10 +69,16 @@ from stages.stage_f_aggregation import (
 def run_pipeline(episode_input: dict[str, Any]) -> dict[str, Any]:
     # --- Stage A: ingest ---------------------------------------------------
     fetch = fetch_episode(episode_input)
-    frames = extract_frames(fetch)
-    transcribe = transcribe_audio(fetch)
-    align = align_subtitles(transcribe, fetch)
-    partition = partition_episode(fetch, frames)
+
+    def _frames_branch():
+        frames = extract_frames(fetch)
+        return frames, partition_episode(fetch, frames)
+
+    def _transcribe_branch():
+        transcribe = transcribe_audio(fetch)
+        return transcribe, align_subtitles(transcribe, fetch)
+
+    (frames, partition), (transcribe, align) = gather([_frames_branch, _transcribe_branch])
     stage_a = {
         "fetch": fetch,
         "frames": frames,
@@ -86,14 +88,14 @@ def run_pipeline(episode_input: dict[str, Any]) -> dict[str, Any]:
     }
 
     # --- Stage B: foundational analysis ------------------------------------
-    runtime = extract_runtime(stage_a)
-    detect_shot_changes(stage_a)
-    export_shots(stage_a)
-    logos = detect_logos(stage_a)
-    explicit = detect_explicit_content(stage_a)
-    on_screen_text = detect_text_on_screen(stage_a, logos)
-    faces = detect_face_tracks(stage_a, on_screen_text)
-    summary = summarise_episode(stage_a)
+    runtime, explicit, summary, logos, on_screen_text, faces = gather([
+        lambda: extract_runtime(stage_a),
+        lambda: detect_explicit_content(stage_a),
+        lambda: summarise_episode(stage_a),
+        lambda: detect_logos(stage_a),
+        lambda: detect_text_on_screen(stage_a),
+        lambda: detect_face_tracks(stage_a),
+    ])
     stage_b = {
         "summary": summary,
         "faces": faces,
@@ -104,20 +106,19 @@ def run_pipeline(episode_input: dict[str, Any]) -> dict[str, Any]:
 
     # --- Stage C: scene/shot -----------------------------------------------
     clustered = cluster_shots_to_scenes(stage_a, stage_b)
-    cluster_shots_moving_window(stage_a, stage_b)
-    assemble_scene_previews(clustered)
     attached = attach_scene_transcripts(clustered, stage_a)
-    score_scene_pacing(attached)
     deduped = dedupe_scenes(attached)
     stage_c = {"scenes": deduped["scenes"]}
 
     # --- Stage D: thinking/connection --------------------------------------
-    repetition = extract_dialogue_repetition(stage_a)
-    focus = score_focus_cues(stage_c, stage_a)
-    fantastical = score_fantastical_intensity(stage_b)
-    creative = score_creative_thinking(stage_c)
-    memory = score_memory_demand(stage_c)
-    critical = score_critical_thinking(stage_c)
+    repetition, focus, fantastical, creative, memory, critical = gather([
+        lambda: extract_dialogue_repetition(stage_a),
+        lambda: score_focus_cues(stage_c, stage_a),
+        lambda: score_fantastical_intensity(stage_b),
+        lambda: score_creative_thinking(stage_c),
+        lambda: score_memory_demand(stage_c),
+        lambda: score_critical_thinking(stage_c),
+    ])
     thinking = {**repetition, **focus, **creative, **memory, **critical}
 
     # --- Stage E: domain scoring -------------------------------------------
@@ -135,31 +136,53 @@ def run_pipeline(episode_input: dict[str, Any]) -> dict[str, Any]:
         "explicit_flag": explicit["explicit_flag"],
     }
 
+    (
+        plot_coherence, pacing, dialogue_quality, character_arc, subtext, themes,
+        cinematography, editing, sound_design, lighting, soundtrack_mood,
+        emotional_impact, rewatch_value, age_appropriateness, quotability, demographic_fit,
+    ) = gather([
+        lambda: score_plot_coherence(content),
+        lambda: score_pacing(content),
+        lambda: score_dialogue_quality(content),
+        lambda: score_character_arc(content),
+        lambda: score_subtext(content),
+        lambda: score_themes(content),
+        lambda: score_cinematography(content),
+        lambda: score_editing(content),
+        lambda: score_sound_design(content),
+        lambda: score_lighting(content),
+        lambda: score_soundtrack_mood(content),
+        lambda: score_emotional_impact(content),
+        lambda: score_rewatch_value(content),
+        lambda: score_age_appropriateness(content),
+        lambda: score_quotability(content),
+        lambda: score_demographic_fit(content),
+    ])
+
     plot_parts = {
-        **score_plot_coherence(content),
-        **score_pacing(content),
-        **score_dialogue_quality(content),
-        **score_character_arc(content),
-        **score_subtext(content),
+        **plot_coherence,
+        **pacing,
+        **dialogue_quality,
+        **character_arc,
+        **subtext,
     }
-    themes = score_themes(content)
     plot_agg = aggregate_plot(plot_parts)
 
     craft_parts = {
-        **score_cinematography(content),
-        **score_editing(content),
-        **score_sound_design(content),
-        **score_lighting(content),
-        **score_soundtrack_mood(content),
+        **cinematography,
+        **editing,
+        **sound_design,
+        **lighting,
+        **soundtrack_mood,
     }
     craft_agg = aggregate_craft(craft_parts)
 
     audience_parts = {
-        **score_emotional_impact(content),
-        **score_rewatch_value(content),
-        **score_age_appropriateness(content),
-        **score_quotability(content),
-        **score_demographic_fit(content),
+        **emotional_impact,
+        **rewatch_value,
+        **age_appropriateness,
+        **quotability,
+        **demographic_fit,
     }
     audience_agg = aggregate_audience(audience_parts)
 
